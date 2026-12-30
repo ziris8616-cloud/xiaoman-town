@@ -1,0 +1,50 @@
+name: Assemble independent static H5
+on:
+  push:
+    branches: [build-release]
+permissions:
+  contents: write
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Assemble and verify packed H5
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f bundles/manifest.json ]]; then
+            echo "Waiting for release assets"
+            exit 0
+          fi
+          mkdir -p /tmp/h5
+          python - <<'PY'
+          import hashlib,json,pathlib,zipfile,gzip
+          root=pathlib.Path("bundles")
+          dest=pathlib.Path("/tmp/h5")
+          manifest=json.loads((root/"manifest.json").read_text())
+          for name,sha in manifest["sha256"].items():
+              data=(root/name).read_bytes()
+              assert hashlib.sha256(data).hexdigest()==sha,name
+              if name.endswith(".zip"):
+                  with zipfile.ZipFile(root/name) as z:
+                      for p in z.namelist():
+                          assert not p.startswith("/") and ".." not in pathlib.PurePosixPath(p).parts,p
+                      z.extractall(dest)
+              elif name.endswith(".gz"):
+                  (dest/name[:-3]).write_bytes(gzip.decompress(data))
+              else:
+                  (dest/name).write_bytes(data)
+          assert hashlib.sha256((dest/"index.html").read_bytes()).hexdigest()==manifest["entry"]
+          assert sum(p.is_file() for k in ("art","scenes") for p in (dest/k).rglob("*"))==manifest["assets"]
+          (dest/".nojekyll").touch()
+          PY
+          git fetch origin gh-pages
+          git worktree add --detach /tmp/pages FETCH_HEAD
+          cp -a /tmp/h5/. /tmp/pages/
+          cd /tmp/pages
+          git add -A
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Publish self-contained cat H5"
+          git push origin HEAD:refs/heads/h5-generated-v79
